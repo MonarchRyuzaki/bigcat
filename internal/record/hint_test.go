@@ -15,11 +15,11 @@ func TestBinaryCodec_HintRoundTrip(t *testing.T) {
 
 	tests := []struct {
 		name string
-		hint *HintRecord
+		hint HintRecord
 	}{
 		{
 			name: "standard hint record",
-			hint: &HintRecord{
+			hint: HintRecord{
 				Timestamp:    uint64(time.Now().UnixNano()),
 				ValueSize:    256,
 				RecordOffset: 4096,
@@ -28,7 +28,7 @@ func TestBinaryCodec_HintRoundTrip(t *testing.T) {
 		},
 		{
 			name: "empty key and zero offset",
-			hint: &HintRecord{
+			hint: HintRecord{
 				Timestamp:    123456789,
 				ValueSize:    0,
 				RecordOffset: 0,
@@ -37,7 +37,7 @@ func TestBinaryCodec_HintRoundTrip(t *testing.T) {
 		},
 		{
 			name: "binary key with null bytes",
-			hint: &HintRecord{
+			hint: HintRecord{
 				Timestamp:    987654321,
 				ValueSize:    1024 * 1024,
 				RecordOffset: 1 << 34, // > 4GB offset
@@ -46,7 +46,7 @@ func TestBinaryCodec_HintRoundTrip(t *testing.T) {
 		},
 		{
 			name: "unicode key",
-			hint: &HintRecord{
+			hint: HintRecord{
 				Timestamp:    uint64(time.Now().UnixNano()),
 				ValueSize:    64,
 				RecordOffset: 512,
@@ -90,7 +90,7 @@ func TestBinaryCodec_HintRoundTrip(t *testing.T) {
 
 func TestBinaryCodec_HintCRCValidationMismatch(t *testing.T) {
 	codec := NewBinaryCodec()
-	base := &HintRecord{
+	base := HintRecord{
 		Timestamp:    1700000000,
 		ValueSize:    128,
 		RecordOffset: 2048,
@@ -129,10 +129,7 @@ func TestBinaryCodec_HintCRCValidationMismatch(t *testing.T) {
 func TestBinaryCodec_HintErrorsAndTruncation(t *testing.T) {
 	codec := NewBinaryCodec()
 
-	if _, err := codec.EncodeHint(nil); !errors.Is(err, ErrInvalidHintRecord) {
-		t.Fatalf("expected ErrInvalidHintRecord for nil hint, got %v", err)
-	}
-	if _, err := codec.EncodeHint(&HintRecord{RecordOffset: -1, Key: []byte("k")}); !errors.Is(err, ErrInvalidHintRecord) {
+	if _, err := codec.EncodeHint(HintRecord{RecordOffset: -1, Key: []byte("k")}); !errors.Is(err, ErrInvalidHintRecord) {
 		t.Fatalf("expected ErrInvalidHintRecord for negative offset, got %v", err)
 	}
 
@@ -141,7 +138,7 @@ func TestBinaryCodec_HintErrorsAndTruncation(t *testing.T) {
 		t.Fatalf("expected io.EOF on empty stream, got %v", err)
 	}
 
-	encoded, err := codec.EncodeHint(&HintRecord{
+	encoded, err := codec.EncodeHint(HintRecord{
 		Timestamp:    99,
 		ValueSize:    10,
 		RecordOffset: 42,
@@ -172,7 +169,7 @@ func TestBinaryCodec_HintErrorsAndTruncation(t *testing.T) {
 
 func BenchmarkBinaryCodec_EncodeHint(b *testing.B) {
 	codec := NewBinaryCodec()
-	h := &HintRecord{
+	h := HintRecord{
 		Timestamp:    1700000000,
 		ValueSize:    4096,
 		RecordOffset: 102400,
@@ -190,7 +187,7 @@ func BenchmarkBinaryCodec_EncodeHint(b *testing.B) {
 
 func BenchmarkBinaryCodec_DecodeHint(b *testing.B) {
 	codec := NewBinaryCodec()
-	encoded, err := codec.EncodeHint(&HintRecord{
+	encoded, err := codec.EncodeHint(HintRecord{
 		Timestamp:    1700000000,
 		ValueSize:    4096,
 		RecordOffset: 102400,

@@ -314,7 +314,7 @@ func (db *DB) WriteBatch(batch *WriteBatch) error {
 	// 1. Construct and encode all staged records outside the write lock
 	entries := make([]writeEntry, 0, len(batch.ops))
 	for _, op := range batch.ops {
-		var rec *record.Record
+		var rec record.Record
 		if op.isDelete {
 			rec = record.NewTombstone(op.key)
 		} else {
