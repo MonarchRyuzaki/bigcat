@@ -12,11 +12,12 @@ A fast, lightweight, and embeddable log-structured key-value storage engine in G
 ## Overview
 
 BigCat is designed around the principles of **Bitcask** (Justin Sheehy & David Smith, Basho Technologies):
-* **Append-Only Storage:** All mutations (writes, updates, and deletes) are strictly appended sequentially to the end of the log.
-* **In-Memory Hash Index (`KeyDir`):** All active keys reside in RAM, mapping directly to byte offsets on disk.
-* **1-Seek Reads:** Any random read requires **at most 1 disk seek** to fetch the value.
-* **Full Data Integrity:** Every record is protected by a CRC32 (IEEE) checksum and verified on every read and recovery.
-* **Loose Coupling / Pluggable:** Codecs, Indexers, and Storage engines are decoupled behind clean interfaces for easy extension.
+* **Append-Only Storage & Group Commit:** All mutations (writes, updates, and deletes) append sequentially and coalesce concurrent writers via an adaptive `GroupCommitter` (`SyncOnWrite: true` by default for crash durability).
+* **In-Memory Hash Index (`KeyDir`):** Active keys reside in RAM, mapping directly to `(FileID, RecordOffset, RecordSize)` on disk.
+* **1-Seek Reads:** Any random read requires **at most 1 `pread(2)` disk seek** to fetch the value, with zero codec heap allocations (`DecodeBytes`).
+* **Crash-Safe Compaction & `.hint` Recovery:** 4-phase atomic `Merge()` (manual `COMPACT` or threshold-driven background triggers) reclaims overwritten/tombstoned space and generates companion `.hint` files for **~5.3x faster cold startups**.
+* **Full Data Integrity & Crash Resilience:** Every record carries a CRC32 (IEEE) checksum verified on reads and startup scans, validated by MIT-style randomized `SIGKILL` and deterministic failpoint tests.
+* **Loose Coupling / Pluggable:** Codecs, HintCodecs, Indexers, and Storage engines sit behind clean interfaces, alongside a Redis-compatible RESP v2 server.
 
 ---
 
@@ -25,30 +26,32 @@ BigCat is designed around the principles of **Bitcask** (Justin Sheehy & David S
 ```
                   ┌──────────────────────────────────────────────┐
                   │                 DB (Engine)                  │
-                  │   - Open() / Close()                         │
+                  │   - Open() / Close() / Merge()               │
                   │   - Put(key, val) / Delete(key)              │
                   │   - WriteBatch(batch) / Get(key) -> val      │
                   └───────┬──────────────┬───────────────┬───────┘
                           │              │               │
            ┌──────────────▼───┐   ┌──────▼────────┐   ┌──▼───────────────┐
            │     Indexer      │   │ GroupCommitter│   │   FileManager    │
-           │   (In-Memory)    │   │ (Batch Flush) │   │ (Active + Older) │
+           │   (In-Memory)    │   │ (Batch Flush) │   │ (Active + Sealed)│
            └──────────────────┘   └──────┬────────┘   └──────────┬───────┘
                                          │                       │
                                          └───────────┬───────────┘
                                                      │
-                                              ┌──────▼──────┐
-                                              │    Codec    │
-                                              │  (Binary)   │
-                                              └─────────────┘
+                                            ┌────────▼────────┐
+                                            │ Codec/HintCodec │
+                                            │    (Binary)     │
+                                            └─────────────────┘
 ```
 
 ### Multi-File Directory Layout
-BigCat automatically manages file lifecycles and rotates files once they reach `MaxFileSize` (default 64MB):
+BigCat rotates active log segments once they reach `MaxFileSize` (default 64MB), and compaction generates companion `.hint` files alongside compacted segments:
 ```text
 data_dir/
-├── 00000.data      # Immutable data file (read-only, concurrent pread)
+├── 00000.data      # Compacted immutable data file (read-only, concurrent pread)
+├── 00000.hint      # Companion hint index (key + offset metadata; skips values on Open)
 ├── 00001.data      # Immutable data file (read-only, concurrent pread)
+├── 00001.hint      # Companion hint index for 00001.data
 └── 00002.data      # Active data file (read-write appends)
 ```
 
@@ -61,9 +64,9 @@ All integers are encoded in **Little Endian**:
 |<----------------------------------- Fixed Header (21 Bytes) ------------------------>|<--------- Variable Length Payload ------->|
 ```
 
-### Dual Read Pathways
-1. **Sequential Scan (`Decode(io.Reader)`):** Used during database startup (`Open`) with a 256KB buffer across all `.data` files in ascending order to reconstruct `KeyDir` in memory.
-2. **Point Lookup (`DecodeBytes([]byte)`):** Used during `Get(key)` where `KeyDir` provides `(FileID, RecordOffset, RecordSize)`. Dispatches to the exact file and executes **strictly 1 `pread(2)` syscall** directly into contiguous memory.
+### Dual Read & Startup Pathways
+1. **Hint-First Startup Recovery (`DecodeHint` / `Decode`):** During `Open`, BigCat prefers companion `<file_id>.hint` files (skipping value payloads entirely for ~5.3x faster, ~13.7x lower-allocation rebuilds) and falls back to 256KB-buffered sequential `.data` scans (`Decode(io.Reader)`) whenever a segment lacks a hint file.
+2. **Point Lookup (`DecodeBytes([]byte)`):** Used during `Get(key)` where `KeyDir` provides `(FileID, RecordOffset, RecordSize)`. Dispatches to the exact file and executes **strictly 1 `pread(2)` syscall** with zero codec heap allocations (`0 B/op`, `0 allocs/op`).
 
 ---
 
@@ -71,20 +74,28 @@ All integers are encoded in **Little Endian**:
 
 Tested on an **AMD Ryzen 5 5600H (Linux x86_64)**:
 
-| Operation | Throughput | Latency | Concurrency / Notes |
+| Operation | Throughput / Speedup | Latency | Allocation / Notes |
 |---|---|---|---|
-| **Atomic Batch (`WriteBatch` 100 keys)** | **~1,029,300 keys/sec** | `972 ns/key` | Single sequential write + in-batch key deduplication |
+| **Cold Startup (`.hint` vs Raw Scan)** | **~5.3x faster**, **~13.7x less RAM** | `1.08 ms` vs `5.71 ms` | `1.52 MB/op` vs `20.86 MB/op` (4k × 4KB keys) |
+| **Atomic Batch (`WriteBatch` 100 keys, `-sync=false`)** | **~1,029,300 keys/sec** | `972 ns/key` | Single sequential write + in-batch key deduplication |
 | **Durable Writes (`-sync=true`)** | **~13,245 ops/sec** | Sub-millisecond | **~53x speedup (+5,200%)** via adaptive Group Commit |
 | **Durable `MSET` (`-sync=true`, 10 keys)** | **~8,382 req/sec** | **~83.8k keys/sec** | Coalesced `fsync` across concurrent batch writers |
-| **Point Reads (`Get`)** | **~1,285,000 ops/sec** | `778.3 ns/op` | 3 allocs/op (144 B); 1-seek pread lookups |
-| **Appends (`Put` - Page Cache)** | **~574,000 ops/sec** | `1,742.0 ns/op` | Multi-core lock elision (zero mutex queueing) |
+| **Point Reads (`Get`)** | **~1,382,000 ops/sec** | `723.6 ns/op` | `80 B/op`, `2 allocs/op`; 1-seek `pread(2)` |
+| **Zero-Alloc Hot Path (`DecodeBytes` / `resp`)** | **2.2x–7.5x faster** | `33.78 ns` / `16.57 ns` / `93.69 ns` | **`0 B/op`, `0 allocs/op`** (`DecodeBytes`, `WriteBulkString`, reused `ReadCommand`) |
+| **Durable TCP `SET` (`-sync=true`)** | Coalesced `fsync` | `3.64 ms/op` | **`327 B/op`, `6 allocs/op`** (**-80.5% B/op** vs `1,676 B`) |
+| **Appends (`Put` - Page Cache, `-sync=false`)** | **~574,000 ops/sec** | `1,742.0 ns/op` | Multi-core lock elision (zero mutex queueing) |
 | **Live TCP `MSET` (`-sync=false`, 10 keys)** | **~64,350 req/sec** | **~643.5k keys/sec** | 50 concurrent TCP client connections |
-| **Live TCP SET (`redis-benchmark`)** | **~76,277 req/sec** | `0.65 ms` | 50 concurrent TCP client connections |
+| **Live TCP SET (`redis-benchmark`, `-sync=false`)** | **~76,277 req/sec** | `0.65 ms` | 50 concurrent TCP client connections |
 | **Live TCP GET (`redis-benchmark`)** | **~76,161 req/sec** | `0.65 ms` | 50 concurrent TCP client connections |
 | **Live TCP Pipelined GET (`-P 16`)** | **~550,505 req/sec** | `0.03 ms` | **>0.55 Million req/sec** over loopback TCP |
 | **In-Memory Index (`KeyDir`)** | **~81,900,000 ops/sec** | `12.2 ns/op` | **0 allocs/op (0 B)** |
 
-👉 Full detailed benchmarks and methodology can be found in [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
+### Architecture & Engineering Documentation
+* **[docs/BENCHMARKS.md](docs/BENCHMARKS.md)** — Throughput, latency, group commit, hint recovery, and allocation benchmarks
+* **[docs/COMPACTION.md](docs/COMPACTION.md)** — 4-phase crash-safe compaction, `.hint` binary format, background triggers, and $O(1)$ dead-space counters
+* **[docs/DURABILITY_AND_CRASH_RECOVERY.md](docs/DURABILITY_AND_CRASH_RECOVERY.md)** — `SyncOnWrite: true` defaults, torn-tail boundary behavior, and MIT-style `SIGKILL` crash testing
+* **[docs/MEMORY_OPTIMIZATIONS.md](docs/MEMORY_OPTIMIZATIONS.md)** — Allocation profiling (`pprof`), buffer reuse, value semantics, and before/after `-benchmem` tradeoffs
+* **[docs/ARCHITECTURE_AND_ROADMAP.md](docs/ARCHITECTURE_AND_ROADMAP.md)** — System architecture, core interfaces, and phased engineering roadmap
 
 ---
 
@@ -93,7 +104,7 @@ Tested on an **AMD Ryzen 5 5600H (Linux x86_64)**:
 BigCat can run both as an independent **network daemon** (compatible with any Redis client or `redis-cli`) and as an **embedded Go library**.
 
 ### 1. Prerequisites
-* **Go 1.21+** (for building from source)
+* **Go 1.27+** (for building from source; see `go.mod`)
 * Optional: `redis-tools` (to use `redis-cli` and `redis-benchmark`):
   * **Ubuntu/Debian:** `sudo apt install redis-tools`
   * **macOS:** `brew install redis`
@@ -225,14 +236,16 @@ As you insert data, inspect your data directory (`./data` or your custom `-dir`)
 ```bash
 ls -lh ./data
 ```
-You will see BigCat's Bitcask log segments:
+You will see BigCat's Bitcask log segments (and companion `.hint` files generated after compaction):
 ```text
-00000.data  # Older sealed segment (strictly read-only)
-00001.data  # Older sealed segment (strictly read-only)
+00000.data  # Compacted sealed segment (strictly read-only)
+00000.hint  # Companion hint file for fast cold startups (key metadata only)
+00001.data  # Compacted sealed segment (strictly read-only)
+00001.hint  # Companion hint file for 00001.data
 00002.data  # Current active segment (receives all new writes)
 ```
-* **Crash-Safe:** If you restart BigCat, it scans all files from `00000.data` to the active file, recovers all keys in memory, and resumes without data loss.
-* **Tombstones:** Deleted keys append a compact tombstone record, evicting the key from memory and keeping deleted keys unavailable upon reboot.
+* **Crash-Safe & Fast Reboots:** On startup, BigCat loads `KeyDir` directly from `.hint` files when present (falling back to `.data` files otherwise), recovering all committed keys without data loss.
+* **Tombstones & Compaction:** Deleted keys append a compact tombstone record, evicting the key from memory. Running `COMPACT` (`db.Merge()`) or automatic background compaction garbage-collects stale values and tombstones into compacted `.data` + `.hint` files.
 
 ---
 
@@ -246,18 +259,22 @@ package main
 import (
 	"fmt"
 	"log"
+	"time"
 
 	"bigcat"
 )
 
 func main() {
-	// Configure options: directory, max file size, and fsync behavior
+	// Configure options (SyncOnWrite defaults to true via DefaultOptions)
 	opts := []bigcat.Option{
-		bigcat.WithMaxFileSize(64 * 1024 * 1024), // Rotate at 64MB
-		bigcat.WithSyncOnWrite(false),            // Rely on OS page cache for speed
+		bigcat.WithMaxFileSize(64 * 1024 * 1024),        // Rotate at 64MB
+		bigcat.WithAutoCompactInterval(5 * time.Minute), // Background compaction check
+		bigcat.WithCompactMinFiles(4),                   // Compact when >= 4 sealed files exist
+		bigcat.WithCompactDeadSpaceRatio(0.4),           // Or when sealed dead space >= 40%
+		// bigcat.WithSyncOnWrite(false),                // Optional: page cache speed over fsync
 	}
 
-	// 1. Open database instance
+	// 1. Open database instance (uses .hint files when available)
 	db, err := bigcat.Open("./data", opts...)
 	if err != nil {
 		log.Fatalf("failed to open BigCat: %v", err)
@@ -286,6 +303,11 @@ func main() {
 	_ = batch.Put([]byte("sidekick"), []byte("robin"))
 	_ = batch.Delete([]byte("hero"))
 	if err := db.WriteBatch(batch); err != nil {
+		log.Fatal(err)
+	}
+
+	// 6. Trigger manual compaction & .hint generation anytime
+	if err := db.Merge(); err != nil {
 		log.Fatal(err)
 	}
 }
@@ -328,3 +350,9 @@ func main() {
   - [ ] Docker containerization
   - [ ] Raft consensus & replicated state machine across multi-node clusters
   - [ ] Automated leader election, log replication, and zero-loss failover
+
+---
+
+## License
+
+Licensed under the [MIT License](LICENSE) — you are free to use, copy, modify, and distribute this project as long as the copyright and permission notice are included.
