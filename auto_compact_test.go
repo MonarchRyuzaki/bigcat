@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"bigcat/internal/storage"
+	"github.com/MonarchRyuzaki/bigcat/internal/storage"
 )
 
 func waitUntil(t *testing.T, timeout time.Duration, desc string, cond func() bool) {

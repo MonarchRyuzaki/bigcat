@@ -4,7 +4,7 @@ import (
 	"errors"
 	"sync"
 
-	"bigcat/internal/index"
+	"github.com/MonarchRyuzaki/bigcat/internal/index"
 )
 
 var (

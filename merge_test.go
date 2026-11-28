@@ -10,7 +10,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"bigcat/internal/storage"
+	"github.com/MonarchRyuzaki/bigcat/internal/storage"
 )
 
 func dirDataSize(t *testing.T, dir string) (int, int64) {

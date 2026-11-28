@@ -261,7 +261,7 @@ import (
 	"log"
 	"time"
 
-	"bigcat"
+	"github.com/MonarchRyuzaki/bigcat"
 )
 
 func main() {
