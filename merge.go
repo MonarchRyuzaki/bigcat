@@ -232,6 +232,7 @@ func (db *DB) stageMergedFiles(tmpDir string, oldIDs []uint32, activeStartID uin
 
 	writer := newMergeWriter(tmpDir, oldIDs, db.options.MaxFileSize, activeStartID, db.hintCodec)
 	var relocations []relocation
+	var stageBuf []byte
 	reader := bufio.NewReaderSize(nil, 256*1024)
 
 	for _, srcFileID := range oldIDs {
@@ -262,14 +263,15 @@ func (db *DB) stageMergedFiles(tmpDir string, oldIDs []uint32, activeStartID uin
 				keyStr := string(rec.Key)
 				item, exists := db.index.Get(keyStr)
 				if exists && item.FileID == srcFileID && item.RecordOffset == currentOffset {
-					encoded, err := db.codec.Encode(rec)
+					var err error
+					stageBuf, err = db.codec.EncodeInto(stageBuf[:0], rec)
 					if err != nil {
 						_ = f.Close()
 						writer.abort()
 						return nil, nil, err
 					}
 
-					dstFileID, dstOffset, err := writer.writeRecord(rec, encoded)
+					dstFileID, dstOffset, err := writer.writeRecord(rec, stageBuf)
 					if err != nil {
 						_ = f.Close()
 						writer.abort()
@@ -283,7 +285,7 @@ func (db *DB) stageMergedFiles(tmpDir string, oldIDs []uint32, activeStartID uin
 						newItem: index.Item{
 							FileID:       dstFileID,
 							RecordOffset: dstOffset,
-							RecordSize:   uint32(len(encoded)),
+							RecordSize:   uint32(len(stageBuf)),
 							Timestamp:    rec.Timestamp,
 						},
 					})
@@ -322,6 +324,7 @@ type mergeWriter struct {
 	currFile      *storage.DataFile
 	currHintFile  *os.File
 	currHintBuf   *bufio.Writer
+	hintEncBuf    []byte // Reused across EncodeHintInto calls
 	createdIDs    []uint32
 }
 
@@ -404,7 +407,7 @@ func (w *mergeWriter) closeCurrentSlot(syncFiles bool) error {
 
 // writeRecord appends an encoded record to the current staged DataFile and writes its
 // corresponding HintRecord to the companion .hint file, rotating when maxFileSize is exceeded.
-func (w *mergeWriter) writeRecord(rec *record.Record, encoded []byte) (fileID uint32, offset int64, err error) {
+func (w *mergeWriter) writeRecord(rec record.Record, encoded []byte) (fileID uint32, offset int64, err error) {
 	if w.currFile == nil {
 		if err := w.openSlot(0); err != nil {
 			return 0, 0, err
@@ -423,7 +426,7 @@ func (w *mergeWriter) writeRecord(rec *record.Record, encoded []byte) (fileID ui
 		return 0, 0, err
 	}
 
-	hintBytes, err := w.hintCodec.EncodeHint(&record.HintRecord{
+	w.hintEncBuf, err = w.hintCodec.EncodeHintInto(w.hintEncBuf[:0], record.HintRecord{
 		Timestamp:    rec.Timestamp,
 		ValueSize:    uint32(len(rec.Value)),
 		RecordOffset: offset,
@@ -432,7 +435,7 @@ func (w *mergeWriter) writeRecord(rec *record.Record, encoded []byte) (fileID ui
 	if err != nil {
 		return 0, 0, err
 	}
-	if _, err := w.currHintBuf.Write(hintBytes); err != nil {
+	if _, err := w.currHintBuf.Write(w.hintEncBuf); err != nil {
 		return 0, 0, err
 	}
 

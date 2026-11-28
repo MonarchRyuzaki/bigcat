@@ -204,3 +204,17 @@ Measured after implementing `.hint` binary encoding/decoding (`internal/record/h
 |---|---|---|---|---|---|
 | `BenchmarkDB_ColdStartup_RawScan-12` | 223 | **5,611,723 ns/op** (~5.61 ms) | 21,116,219 B/op (~20.1 MB) | 16,197 allocs/op | Baseline (scans full `.data` payloads) |
 | `BenchmarkDB_ColdStartup_WithHints-12` | 1,078 | **1,063,194 ns/op** (~1.06 ms) | 1,710,952 B/op (~1.63 MB) | 16,170 allocs/op | **~5.3x faster startup**, **~12.3x less memory allocated** |
+
+---
+
+## 11. Memory & Allocation Optimization Pass (`perf/reduce-allocations`)
+
+Reusable buffers (`GroupCommitter`, `resp.Writer`, `resp.Reader`, `server.go`, `merge.go`) plus passing `Record`/`HintRecord` by value eliminated heap allocations across all hot paths. Full before/after tables and profiling analysis are documented in [MEMORY_OPTIMIZATIONS.md](MEMORY_OPTIMIZATIONS.md):
+
+* **`BinaryCodec_DecodeBytes`:** `43.76 ns`, `64 B/op` (`1 alloc`) $\rightarrow$ **`33.78 ns`, `0 B/op` (`0 allocs`)**
+* **`resp.Writer_WriteBulkString`:** `36.61 ns`, `5 B/op` (`1 alloc`) $\rightarrow$ **`16.57 ns`, `0 B/op` (`0 allocs`)** (**2.2x faster**)
+* **`resp.Reader` (reused connection):** **`93.69 ns/op`, `0 B/op` (`0 allocs`)** (vs `702.4 ns` non-reused baseline)
+* **`Server_SetOverTCP`:** `3.98 ms`, `1,676 B/op` (`17 allocs`) $\rightarrow$ **`3.64 ms`, `327 B/op` (`6 allocs`)** (**-80.5% bytes**)
+* **`DB_Put`:** `4.18 ms`, `1,586 B/op` (`8 allocs`) $\rightarrow$ **`2.91 ms`, `307 B/op` (`5 allocs`)** (**-80.6% bytes**)
+* **`DB_Get`:** `761.2 ns`, `144 B/op` (`3 allocs`) $\rightarrow$ **`723.6 ns`, `80 B/op` (`2 allocs`)** (**-44.4% bytes**)
+* **`DB_WriteBatch10`:** `3.99 ms`, `4,750 B/op` (`65 allocs`) $\rightarrow$ **`3.64 ms`, `2,325 B/op` (`53 allocs`)** (**-51.1% bytes**)

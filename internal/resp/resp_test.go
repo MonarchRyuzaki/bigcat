@@ -60,6 +60,28 @@ func TestReader_EOF(t *testing.T) {
 	}
 }
 
+func TestReader_MultipleCommandsReuseAndReset(t *testing.T) {
+	stream := "*3\r\n$3\r\nSET\r\n$2\r\nk1\r\n$5\r\nval_1\r\n*2\r\n$3\r\nGET\r\n$2\r\nk1\r\n"
+	reader := NewReader(bytes.NewReader([]byte(stream)))
+
+	cmd1, err := reader.ReadCommand()
+	if err != nil || len(cmd1) != 3 || string(cmd1[0]) != "SET" || string(cmd1[1]) != "k1" || string(cmd1[2]) != "val_1" {
+		t.Fatalf("cmd1 mismatch: cmd=%q err=%v", cmd1, err)
+	}
+
+	cmd2, err := reader.ReadCommand()
+	if err != nil || len(cmd2) != 2 || string(cmd2[0]) != "GET" || string(cmd2[1]) != "k1" {
+		t.Fatalf("cmd2 mismatch: cmd=%q err=%v", cmd2, err)
+	}
+
+	// Verify Reset rebinds cleanly
+	reader.Reset(bytes.NewReader([]byte("*1\r\n$4\r\nPING\r\n")))
+	cmd3, err := reader.ReadCommand()
+	if err != nil || len(cmd3) != 1 || string(cmd3[0]) != "PING" {
+		t.Fatalf("cmd3 after Reset mismatch: cmd=%q err=%v", cmd3, err)
+	}
+}
+
 func TestWriter_Formatting(t *testing.T) {
 	var buf bytes.Buffer
 	w := NewWriter(&buf)
@@ -109,6 +131,22 @@ func BenchmarkReader_ReadCommand_Array(b *testing.B) {
 		reader := NewReader(bytes.NewReader(raw))
 		_, err := reader.ReadCommand()
 		if err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func BenchmarkReader_ReadCommand_Array_Reused(b *testing.B) {
+	raw := []byte("*3\r\n$3\r\nSET\r\n$4\r\nuser\r\n$7\r\nshivam1\r\n")
+	br := bytes.NewReader(raw)
+	reader := NewReader(br)
+
+	b.ResetTimer()
+	b.ReportAllocs()
+	for i := 0; i < b.N; i++ {
+		br.Reset(raw)
+		reader.Reset(br)
+		if _, err := reader.ReadCommand(); err != nil {
 			b.Fatal(err)
 		}
 	}

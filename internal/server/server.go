@@ -2,6 +2,7 @@ package server
 
 import (
 	"bufio"
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -119,6 +120,8 @@ func (s *Server) handleConnection(conn net.Conn) {
 	reader := resp.NewReader(conn)
 	bufWriter := bufio.NewWriter(conn)
 	writer := resp.NewWriter(bufWriter)
+	var batch *bigcat.WriteBatch
+	var cmdBuf [16]byte
 
 	for {
 		cmd, err := reader.ReadCommand()
@@ -135,9 +138,7 @@ func (s *Server) handleConnection(conn net.Conn) {
 			continue
 		}
 
-		commandName := strings.ToUpper(string(cmd[0]))
-
-		switch commandName {
+		switch string(upperASCII(cmd[0], &cmdBuf)) {
 		case "PING":
 			if len(cmd) == 1 {
 				_ = writer.WriteSimpleString("PONG")
@@ -164,7 +165,11 @@ func (s *Server) handleConnection(conn net.Conn) {
 			if len(cmd) < 3 || (len(cmd)-1)%2 != 0 {
 				_ = writer.WriteError("wrong number of arguments for 'mset' command")
 			} else {
-				batch := bigcat.NewWriteBatch()
+				if batch == nil {
+					batch = bigcat.NewWriteBatch()
+				} else {
+					batch.Clear()
+				}
 				var batchErr error
 				for i := 1; i < len(cmd); i += 2 {
 					if err := batch.Put(cmd[i], cmd[i+1]); err != nil {
@@ -261,11 +266,25 @@ func (s *Server) handleConnection(conn net.Conn) {
 			}
 
 		default:
-			_ = writer.WriteError(fmt.Sprintf("unknown command '%s'", strings.ToLower(commandName)))
+			_ = writer.WriteError(fmt.Sprintf("unknown command '%s'", strings.ToLower(string(cmd[0]))))
 		}
 
 		if err := bufWriter.Flush(); err != nil {
 			return
 		}
 	}
+}
+
+// upperASCII uppercases ASCII command bytes into scratch without allocating a heap string.
+func upperASCII(raw []byte, scratch *[16]byte) []byte {
+	if len(raw) > len(scratch) {
+		return bytes.ToUpper(raw)
+	}
+	for i, c := range raw {
+		if c >= 'a' && c <= 'z' {
+			c -= 'a' - 'A'
+		}
+		scratch[i] = c
+	}
+	return scratch[:len(raw)]
 }

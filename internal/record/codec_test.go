@@ -20,11 +20,11 @@ func TestBinaryCodec_RoundTrip(t *testing.T) {
 
 	tests := []struct {
 		name   string
-		record *Record
+		record Record
 	}{
 		{
 			name: "standard key-value pair",
-			record: &Record{
+			record: Record{
 				Type:      RecordTypeNormal,
 				Timestamp: uint64(time.Now().UnixNano()),
 				Key:       []byte("username"),
@@ -33,7 +33,7 @@ func TestBinaryCodec_RoundTrip(t *testing.T) {
 		},
 		{
 			name: "tombstone record with empty value",
-			record: &Record{
+			record: Record{
 				Type:      RecordTypeTombstone,
 				Timestamp: uint64(time.Now().UnixNano()),
 				Key:       []byte("deleted_key"),
@@ -42,7 +42,7 @@ func TestBinaryCodec_RoundTrip(t *testing.T) {
 		},
 		{
 			name: "empty key and empty value",
-			record: &Record{
+			record: Record{
 				Type:      RecordTypeNormal,
 				Timestamp: 123456789,
 				Key:       []byte{},
@@ -51,7 +51,7 @@ func TestBinaryCodec_RoundTrip(t *testing.T) {
 		},
 		{
 			name: "binary payload with null bytes",
-			record: &Record{
+			record: Record{
 				Type:      RecordTypeNormal,
 				Timestamp: 987654321,
 				Key:       []byte("\x00\x01\x02key"),
@@ -60,7 +60,7 @@ func TestBinaryCodec_RoundTrip(t *testing.T) {
 		},
 		{
 			name: "unicode and emojis in key and value",
-			record: &Record{
+			record: Record{
 				Type:      RecordTypeNormal,
 				Timestamp: uint64(time.Now().UnixNano()),
 				Key:       []byte("🐾_key_キー_🐱"),
@@ -69,7 +69,7 @@ func TestBinaryCodec_RoundTrip(t *testing.T) {
 		},
 		{
 			name: "large payload (1MB value)",
-			record: &Record{
+			record: Record{
 				Type:      RecordTypeNormal,
 				Timestamp: uint64(time.Now().UnixNano()),
 				Key:       []byte("large_blob_key"),
@@ -121,7 +121,7 @@ func TestBinaryCodec_RoundTrip(t *testing.T) {
 func TestBinaryCodec_CRCValidationMismatch(t *testing.T) {
 	codec := NewBinaryCodec()
 
-	baseRec := &Record{
+	baseRec := Record{
 		Type:      RecordTypeNormal,
 		Timestamp: 1700000000,
 		Key:       []byte("tamper_key"),
@@ -175,13 +175,13 @@ func TestBinaryCodec_TruncatedAndEOF(t *testing.T) {
 		if !errors.Is(err, io.EOF) {
 			t.Fatalf("expected io.EOF on empty reader, got %v", err)
 		}
-		if rec != nil {
-			t.Fatalf("expected nil record on EOF, got %v", rec)
+		if rec.Type != 0 || len(rec.Key) != 0 || len(rec.Value) != 0 {
+			t.Fatalf("expected zero record on EOF, got %+v", rec)
 		}
 	})
 
 	t.Run("truncated within header", func(t *testing.T) {
-		rec := &Record{
+		rec := Record{
 			Type:      RecordTypeNormal,
 			Timestamp: 1000,
 			Key:       []byte("test_key"),
@@ -200,7 +200,7 @@ func TestBinaryCodec_TruncatedAndEOF(t *testing.T) {
 	})
 
 	t.Run("truncated within payload", func(t *testing.T) {
-		rec := &Record{
+		rec := Record{
 			Type:      RecordTypeNormal,
 			Timestamp: 1000,
 			Key:       []byte("test_key"),
@@ -221,7 +221,7 @@ func TestBinaryCodec_TruncatedAndEOF(t *testing.T) {
 
 func BenchmarkBinaryCodec_Encode(b *testing.B) {
 	codec := NewBinaryCodec()
-	rec := &Record{
+	rec := Record{
 		Type:      RecordTypeNormal,
 		Timestamp: uint64(time.Now().UnixNano()),
 		Key:       []byte("benchmark_key_12345"),
@@ -240,7 +240,7 @@ func BenchmarkBinaryCodec_Encode(b *testing.B) {
 
 func BenchmarkBinaryCodec_Decode(b *testing.B) {
 	codec := NewBinaryCodec()
-	rec := &Record{
+	rec := Record{
 		Type:      RecordTypeNormal,
 		Timestamp: uint64(time.Now().UnixNano()),
 		Key:       []byte("benchmark_key_12345"),
@@ -265,7 +265,7 @@ func BenchmarkBinaryCodec_Decode(b *testing.B) {
 
 func BenchmarkBinaryCodec_DecodeBytes(b *testing.B) {
 	codec := NewBinaryCodec()
-	rec := &Record{
+	rec := Record{
 		Type:      RecordTypeNormal,
 		Timestamp: uint64(time.Now().UnixNano()),
 		Key:       []byte("benchmark_key_12345"),
@@ -290,7 +290,7 @@ func BenchmarkBinaryCodec_DecodeBytes(b *testing.B) {
 func TestBinaryCodec_DecodeBytes(t *testing.T) {
 	codec := NewBinaryCodec()
 
-	rec := &Record{
+	rec := Record{
 		Type:      RecordTypeNormal,
 		Timestamp: 12345678,
 		Key:       []byte("k"),

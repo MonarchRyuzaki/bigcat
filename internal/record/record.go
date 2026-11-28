@@ -45,9 +45,8 @@ type Record struct {
 }
 
 // NewRecord creates a standard (non-deleted) record with the provided key and value.
-func NewRecord(key, value []byte) *Record {
-	// DONE: initialize Record with current timestamp and RecordTypeNormal
-	return &Record{
+func NewRecord(key, value []byte) Record {
+	return Record{
 		Type:      RecordTypeNormal,
 		Timestamp: uint64(time.Now().UnixNano()),
 		Key:       key,
@@ -56,9 +55,8 @@ func NewRecord(key, value []byte) *Record {
 }
 
 // NewTombstone creates a deletion marker record for the given key.
-func NewTombstone(key []byte) *Record {
-	// DONE: initialize Record with current timestamp, RecordTypeTombstone, and empty value
-	return &Record{
+func NewTombstone(key []byte) Record {
+	return Record{
 		Type:      RecordTypeTombstone,
 		Timestamp: uint64(time.Now().UnixNano()),
 		Key:       key,

@@ -67,6 +67,8 @@ type GroupCommitter struct {
 	maxBatchBytes int
 	hasLastFileID bool
 	lastFileID    uint32
+	batch         []*writeTask // Reused by workerLoop across flushes
+	writeBuf      []byte       // Reused by flushBatch across multi-entry batches
 }
 
 // newGroupCommitter creates and starts a new GroupCommitter worker.
@@ -83,6 +85,7 @@ func newGroupCommitter(db *DB, maxBatchSize, maxBatchBytes int) *GroupCommitter 
 		queue:         make(chan *writeTask, DefaultBatchQueueCapacity),
 		maxBatchSize:  maxBatchSize,
 		maxBatchBytes: maxBatchBytes,
+		batch:         make([]*writeTask, 0, maxBatchSize),
 	}
 
 	gc.wg.Add(1)
@@ -113,7 +116,7 @@ func (gc *GroupCommitter) workerLoop() {
 	defer gc.wg.Done()
 
 	for task := range gc.queue {
-		batch := make([]*writeTask, 0, gc.maxBatchSize)
+		batch := gc.batch[:0]
 		batch = append(batch, task)
 		batchOps := len(task.entries)
 		batchBytes := task.totalBytes()
@@ -135,6 +138,9 @@ func (gc *GroupCommitter) workerLoop() {
 		}
 
 		gc.flushBatch(batch)
+		// Clear task pointers so completed tasks can be GC'd promptly while retaining slice capacity.
+		clear(batch)
+		gc.batch = batch[:0]
 	}
 }
 
@@ -158,11 +164,26 @@ func (gc *GroupCommitter) flushBatch(batch []*writeTask) {
 		return
 	}
 
-	// 2. Assemble contiguous write buffer outside the DB lock
-	buffer := make([]byte, 0, totalBytes)
-	for _, task := range batch {
-		for _, entry := range task.entries {
-			buffer = append(buffer, entry.encoded...)
+	// 2. Assemble contiguous write buffer outside the DB lock.
+	// Fast path: single-task single-entry flushes pass entry.encoded directly with zero copy/alloc.
+	var buffer []byte
+	if len(batch) == 1 && len(batch[0].entries) == 1 {
+		buffer = batch[0].entries[0].encoded
+	} else {
+		if cap(gc.writeBuf) < totalBytes {
+			gc.writeBuf = make([]byte, 0, totalBytes)
+		} else {
+			gc.writeBuf = gc.writeBuf[:0]
+		}
+		for _, task := range batch {
+			for _, entry := range task.entries {
+				gc.writeBuf = append(gc.writeBuf, entry.encoded...)
+			}
+		}
+		buffer = gc.writeBuf
+		// Release oversized scratch buffer if a giant burst exceeded 2x maxBatchBytes.
+		if cap(gc.writeBuf) > 2*gc.maxBatchBytes {
+			gc.writeBuf = nil
 		}
 	}
 

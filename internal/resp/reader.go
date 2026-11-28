@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"strconv"
 )
 
 var (
@@ -14,9 +13,21 @@ var (
 	ErrInvalidProtocol = errors.New("invalid RESP protocol")
 )
 
-// Reader parses incoming commands formatted as RESP arrays or inline strings.
+const maxRetainedPayloadCap = 64 * 1024
+
+type argSpan struct {
+	start int
+	end   int
+}
+
+// Reader parses incoming commands formatted as RESP arrays or inline strings,
+// reusing internal buffers across commands on the same connection.
+// Slices returned by ReadCommand remain valid until the next ReadCommand call.
 type Reader struct {
-	rd *bufio.Reader
+	rd         *bufio.Reader
+	args       [][]byte
+	argSpans   []argSpan
+	payloadBuf []byte
 }
 
 // NewReader wraps an io.Reader in a RESP Reader.
@@ -24,6 +35,14 @@ func NewReader(r io.Reader) *Reader {
 	return &Reader{
 		rd: bufio.NewReader(r),
 	}
+}
+
+// Reset rebinds the Reader to a new underlying io.Reader while keeping reusable buffers.
+func (r *Reader) Reset(rd io.Reader) {
+	r.rd.Reset(rd)
+	r.args = r.args[:0]
+	r.argSpans = r.argSpans[:0]
+	r.payloadBuf = r.payloadBuf[:0]
 }
 
 // ReadCommand parses the next incoming command and returns its tokens (e.g. ["SET", "key", "val"]).
@@ -45,7 +64,7 @@ func (r *Reader) ReadCommand() ([][]byte, error) {
 
 // readArray parses an array of bulk strings: *<count>\r\n...
 func (r *Reader) readArray() ([][]byte, error) {
-	line, err := r.readLine()
+	line, err := r.readLineSlice()
 	if err != nil {
 		return nil, err
 	}
@@ -54,14 +73,22 @@ func (r *Reader) readArray() ([][]byte, error) {
 		return nil, ErrInvalidProtocol
 	}
 
-	count, err := strconv.Atoi(string(line[1:]))
-	if err != nil || count < 0 {
+	count, ok := parseNonNegInt(line[1:])
+	if !ok {
 		return nil, ErrInvalidProtocol
 	}
 
-	args := make([][]byte, 0, count)
+	// Release oversized payload buffer if a previous command had a huge payload.
+	if cap(r.payloadBuf) > maxRetainedPayloadCap {
+		r.payloadBuf = nil
+	} else {
+		r.payloadBuf = r.payloadBuf[:0]
+	}
+	r.argSpans = r.argSpans[:0]
+
+	offset := 0
 	for i := 0; i < count; i++ {
-		bulkLine, err := r.readLine()
+		bulkLine, err := r.readLineSlice()
 		if err != nil {
 			return nil, err
 		}
@@ -70,31 +97,46 @@ func (r *Reader) readArray() ([][]byte, error) {
 			return nil, ErrInvalidProtocol
 		}
 
-		bulkLen, err := strconv.Atoi(string(bulkLine[1:]))
-		if err != nil || bulkLen < 0 {
+		bulkLen, ok := parseNonNegInt(bulkLine[1:])
+		if !ok {
 			return nil, ErrInvalidProtocol
 		}
 
-		// Read bulk string bytes + trailing \r\n
-		payload := make([]byte, bulkLen+2)
-		if _, err := io.ReadFull(r.rd, payload); err != nil {
+		need := offset + bulkLen + 2
+		if cap(r.payloadBuf) < need {
+			newCap := cap(r.payloadBuf) * 2
+			if newCap < need {
+				newCap = need
+			}
+			grown := make([]byte, offset, newCap)
+			copy(grown, r.payloadBuf[:offset])
+			r.payloadBuf = grown
+		}
+		buf := r.payloadBuf[offset:need]
+		if _, err := io.ReadFull(r.rd, buf); err != nil {
 			return nil, err
 		}
 
 		// Ensure payload terminates with \r\n
-		if payload[bulkLen] != '\r' || payload[bulkLen+1] != '\n' {
+		if buf[bulkLen] != '\r' || buf[bulkLen+1] != '\n' {
 			return nil, fmt.Errorf("%w: missing CRLF terminator", ErrInvalidProtocol)
 		}
 
-		args = append(args, payload[:bulkLen])
+		r.argSpans = append(r.argSpans, argSpan{start: offset, end: offset + bulkLen})
+		offset = need
+		r.payloadBuf = r.payloadBuf[:offset]
 	}
 
-	return args, nil
+	r.args = r.args[:0]
+	for _, sp := range r.argSpans {
+		r.args = append(r.args, r.payloadBuf[sp.start:sp.end])
+	}
+	return r.args, nil
 }
 
 // readInline parses a plain text command line separated by whitespace (telnet / netcat support).
 func (r *Reader) readInline() ([][]byte, error) {
-	line, err := r.readLine()
+	line, err := r.readLineSlice()
 	if err != nil {
 		return nil, err
 	}
@@ -108,10 +150,17 @@ func (r *Reader) readInline() ([][]byte, error) {
 	return fields, nil
 }
 
-// readLine reads bytes until \n, stripping any trailing \r\n or \n.
-func (r *Reader) readLine() ([]byte, error) {
-	line, err := r.rd.ReadBytes('\n')
-	if err != nil {
+// readLineSlice reads bytes until \n without allocating on normal-length headers,
+// falling back to ReadBytes only if a line exceeds the bufio.Reader buffer size.
+func (r *Reader) readLineSlice() ([]byte, error) {
+	line, err := r.rd.ReadSlice('\n')
+	if errors.Is(err, bufio.ErrBufferFull) {
+		rest, err2 := r.rd.ReadBytes('\n')
+		if err2 != nil {
+			return nil, err2
+		}
+		line = append(append([]byte(nil), line...), rest...)
+	} else if err != nil {
 		return nil, err
 	}
 
@@ -124,4 +173,18 @@ func (r *Reader) readLine() ([]byte, error) {
 	}
 
 	return line, nil
+}
+
+func parseNonNegInt(b []byte) (int, bool) {
+	if len(b) == 0 {
+		return 0, false
+	}
+	n := 0
+	for _, ch := range b {
+		if ch < '0' || ch > '9' {
+			return 0, false
+		}
+		n = n*10 + int(ch-'0')
+	}
+	return n, true
 }
