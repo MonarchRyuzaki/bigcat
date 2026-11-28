@@ -9,8 +9,8 @@ import (
 	"syscall"
 	"time"
 
-	"bigcat"
-	"bigcat/internal/server"
+	"github.com/MonarchRyuzaki/bigcat"
+	"github.com/MonarchRyuzaki/bigcat/internal/server"
 )
 
 func main() {

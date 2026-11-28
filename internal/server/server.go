@@ -12,8 +12,8 @@ import (
 	"strings"
 	"sync"
 
-	"bigcat"
-	"bigcat/internal/resp"
+	"github.com/MonarchRyuzaki/bigcat"
+	"github.com/MonarchRyuzaki/bigcat/internal/resp"
 )
 
 // Server coordinates incoming TCP connections from redis-cli and dispatches

@@ -8,9 +8,9 @@ import (
 	"path/filepath"
 	"sync"
 
-	"bigcat/internal/index"
-	"bigcat/internal/record"
-	"bigcat/internal/storage"
+	"github.com/MonarchRyuzaki/bigcat/internal/index"
+	"github.com/MonarchRyuzaki/bigcat/internal/record"
+	"github.com/MonarchRyuzaki/bigcat/internal/storage"
 )
 
 // DB represents a BigCat key-value storage engine instance.

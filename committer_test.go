@@ -5,7 +5,7 @@ import (
 	"sync"
 	"testing"
 
-	"bigcat/internal/record"
+	"github.com/MonarchRyuzaki/bigcat/internal/record"
 )
 
 func TestGroupCommitter_SingleTask(t *testing.T) {

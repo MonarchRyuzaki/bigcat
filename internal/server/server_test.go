@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"bigcat"
+	"github.com/MonarchRyuzaki/bigcat"
 )
 
 func TestServer_CommandsOverTCP(t *testing.T) {

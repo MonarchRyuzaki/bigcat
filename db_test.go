@@ -9,7 +9,7 @@ import (
 	"sync"
 	"testing"
 
-	"bigcat/internal/storage"
+	"github.com/MonarchRyuzaki/bigcat/internal/storage"
 )
 
 func TestDB_BasicCRUD(t *testing.T) {

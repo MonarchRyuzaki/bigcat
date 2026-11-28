@@ -17,7 +17,7 @@ import (
 	"testing"
 	"time"
 
-	"bigcat/internal/storage"
+	"github.com/MonarchRyuzaki/bigcat/internal/storage"
 )
 
 // TestCrashWorkerHelper is the child subprocess entrypoint used by SIGKILL chaos tests.

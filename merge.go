@@ -11,9 +11,9 @@ import (
 	"syscall"
 	"time"
 
-	"bigcat/internal/index"
-	"bigcat/internal/record"
-	"bigcat/internal/storage"
+	"github.com/MonarchRyuzaki/bigcat/internal/index"
+	"github.com/MonarchRyuzaki/bigcat/internal/record"
+	"github.com/MonarchRyuzaki/bigcat/internal/storage"
 )
 
 const (

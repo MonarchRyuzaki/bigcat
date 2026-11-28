@@ -8,8 +8,8 @@ import (
 	"path/filepath"
 	"testing"
 
-	"bigcat/internal/index"
-	"bigcat/internal/storage"
+	"github.com/MonarchRyuzaki/bigcat/internal/index"
+	"github.com/MonarchRyuzaki/bigcat/internal/storage"
 )
 
 func TestDB_HintFiles_GenerationBitForBitParityAndFallback(t *testing.T) {
