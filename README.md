@@ -101,7 +101,7 @@ Tested on an **AMD Ryzen 5 5600H (Linux x86_64)**:
 
 ## 🚀 Getting Started Guide
 
-BigCat can run both as an independent **network daemon** (compatible with any Redis client or `redis-cli`) and as an **embedded Go library**.
+BigCat can run as an independent **network daemon** (compatible with any Redis client or `redis-cli`), as an **embedded Go library** (`github.com/MonarchRyuzaki/bigcat`), or as a swappable backend inside **[PolyKV](https://github.com/MonarchRyuzaki/polykv)** alongside [RyuDB](https://github.com/MonarchRyuzaki/ryu-db).
 
 ### 1. Prerequisites
 * **Go 1.27+** (for building from source; see `go.mod`)
@@ -315,6 +315,33 @@ func main() {
 
 ---
 
+## 🔌 Alternative Usage: Run BigCat via PolyKV (Multi-Engine RESP Server)
+
+If you want to run BigCat behind a shared pluggable storage router—or benchmark it side-by-side against a 4KB paged MVCC B-Tree ([RyuDB](https://github.com/MonarchRyuzaki/ryu-db)) over identical Redis RESP v2 workloads—use **[PolyKV](https://github.com/MonarchRyuzaki/polykv)**:
+
+```bash
+# 1. Clone and build PolyKV
+git clone https://github.com/MonarchRyuzaki/polykv.git
+cd polykv
+go build -o bin/polykv ./cmd/polykv
+
+# 2. Launch PolyKV with BigCat as the active storage backend
+./bin/polykv -engine=bitcask -port=6380 -dir=./data-bitcask
+
+# 3. Connect with any Redis client or benchmark tool
+redis-cli -p 6380
+127.0.0.1:6380> ENGINE
+"bitcask"
+127.0.0.1:6380> SET hero "batman"
+OK
+127.0.0.1:6380> COMPACT
+OK
+```
+
+> See [PolyKV's Shootout Benchmarks](https://github.com/MonarchRyuzaki/polykv/blob/main/docs/BENCHMARKS.md) for head-to-head latency, throughput, and crash-recovery comparisons between Bitcask (`bigcat`) and RyuDB (`ryu-db`).
+
+---
+
 ## Roadmap
 
 - [x] **Phase 1: Single-File Storage Engine**
@@ -341,11 +368,11 @@ func main() {
   - [x] Background & manual `Merge()` garbage collection of overwritten/deleted records + `COMPACT` command
   - [x] Companion `.hint` files for fast cold startups
   - [x] MIT-style randomized `SIGKILL` and deterministic failpoint crash-recovery tests (`crash_test.go`)
-- [ ] **Phase 4: Pluggable Storage Engine Architecture (Dual-Paradigm)**
-  - [ ] Abstract `Engine` interface decoupling the RESP server from underlying storage backends
-  - [ ] Engine selection flag: `-engine=bitcask` (append-only log) vs `-engine=ryudb` (4KB B-Tree)
-  - [ ] RyuDB Engine integration: 4KB disk pages, Buffer Pool Manager, WAL, and ARIES recovery
-  - [ ] Redis ACID Transactions: Wire Redis `MULTI` / `EXEC` / `DISCARD` directly to RyuDB's MVCC & transaction manager
+- [x] **Phase 4: Pluggable Storage Engine Architecture *(Implemented in [PolyKV](https://github.com/MonarchRyuzaki/polykv))***
+  - [x] Abstract `Engine` interface decoupling the RESP server from underlying storage backends (`engine.Engine`, `KeyLister`, `Compactor`, `Transactional`)
+  - [x] Engine selection flag: `-engine=bitcask` (`bigcat`) vs `-engine=ryudb` (`ryu-db`)
+  - [x] RyuDB Engine integration: 4KB disk pages, Buffer Pool Manager, WAL, and ARIES recovery
+  - [x] Redis ACID Transactions: Wired `MULTI` / `EXEC` / `DISCARD` and `BEGIN` / `COMMIT` / `ROLLBACK` to RyuDB's MVCC engine
 - [ ] **Phase 5: Distributed BigCat (Consensus & High Availability)**
   - [ ] Docker containerization
   - [ ] Raft consensus & replicated state machine across multi-node clusters
