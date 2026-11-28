@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"syscall"
 	"time"
 
@@ -658,6 +659,10 @@ func writeFileAtomic(path string, data []byte) error {
 }
 
 func syncDir(dir string) error {
+	if runtime.GOOS == "windows" {
+		// Windows does not support FlushFileBuffers on directory handles.
+		return nil
+	}
 	d, err := os.Open(dir)
 	if err != nil {
 		return err
