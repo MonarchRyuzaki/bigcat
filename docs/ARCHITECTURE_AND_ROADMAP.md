@@ -141,13 +141,12 @@ type Item struct {
 - [x] Automatic background compaction triggers (`AutoCompactInterval`, `CompactMinFiles`, `CompactDeadSpaceRatio`) and RESP `COMPACT` command.
 - [x] MIT-style randomized `SIGKILL` & deterministic failpoint crash-recovery test suite (`crash_test.go`).
 
-### Phase 4: RESP Protocol Server & CLI (COMPLETED ✅)
-- [x] RESP v2 parser and serializer (`internal/resp`).
-- [x] TCP command dispatcher (`PING`, `SET`, `GET`, `DEL`, `KEYS`, `COMMAND`, `CONFIG`, `QUIT`).
-- [x] Full compatibility with `redis-cli` and `redis-benchmark`.
-- [x] Standalone binary in `./bin/bigcat` with CLI flags and graceful shutdown.
+### Phase 4: Pluggable Multi-Engine Architecture & Ecosystem (COMPLETED ✅)
+- [x] **Standalone RESP Protocol Server & CLI:** `internal/resp` v2 parser/serializer, TCP command dispatcher (`PING`, `SET`, `MSET`, `GET`, `DEL`, `KEYS`, `COMPACT`, `COMMAND`, `CONFIG`, `QUIT`), standalone `./bin/bigcat`.
+- [x] **Allocation Optimization Pass (`pprof`):** Reusable buffers and `Record`/`HintRecord` value semantics delivering `0 allocs/op` on `DecodeBytes`/`resp.Writer`/reused `resp.Reader` and `-80.5%` heap bytes on durable TCP `SET` ([MEMORY_OPTIMIZATIONS.md](MEMORY_OPTIMIZATIONS.md)).
+- [x] **Canonical Library & Dual-Engine Integration:** Exported canonical `github.com/MonarchRyuzaki/bigcat` `v1.0.0` release (Linux/macOS/Windows binaries) and integrated cleanly alongside [RyuDB](https://github.com/MonarchRyuzaki/ryu-db) behind the pluggable `engine.Engine` interface in **[PolyKV](https://github.com/MonarchRyuzaki/polykv)**.
 
-### Phase 5: Distributed BigCat
+### Phase 5: Distributed BigCat (Future Extension)
 - [ ] Containerization (Docker / Compose).
 - [ ] Consensus protocol (Raft) & leader election.
 - [ ] Replicated state machine with heartbeats.
